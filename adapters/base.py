@@ -24,11 +24,78 @@ A list of feature maps, one per level, each [B, C_i, h_i, w_i], with
 C_i == self.out_channels[i]. The shared decoder (UperNet) consumes them.
 Four levels is typical for a ViT (outputs of evenly spaced blocks).
 
+Bands
+-----
+Always declare bands with their Sentinel-2 IDs (see S2_BANDS below), never
+with a model's own names such as BLUE or NIR_NARROW. "NIR" alone is
+ambiguous (B08 or B8A); the IDs are not. If the model's code wants its own
+names, translate inside build().
+
 Bands available in the benchmark data (Sentinel-2 L2A, 10 m):
     B02, B03, B04, B8A, B11, B12
+
+Normalization
+-------------
+mean and std are the model's published PRETRAINING statistics, one set used
+for every region. Never compute them from validation or test imagery. If a
+model publishes no statistics, set norm_source = "train_region"; the
+benchmark then computes them from the training region only, and the results
+record which was used.
+
+Recipe
+------
+recipe holds the model's own training settings (decoder, optimizer, lr,
+epochs, ...). Anything left out falls back to DEFAULT_RECIPE. A run in
+"own" mode uses the adapter's recipe; a run in "standard" mode ignores it so
+every model trains identically. The results record the full recipe used and
+the mode.
+
+Requirements
+------------
+requires lists the extra packages this model needs (e.g. the library that
+distributes it). The benchmark itself does not depend on them.
 """
 
+# Sentinel-2 bands: ID -> (common names, central wavelength in nm).
+S2_BANDS = {
+    "B01": (["COASTAL_AEROSOL"], 443),
+    "B02": (["BLUE"], 490),
+    "B03": (["GREEN"], 560),
+    "B04": (["RED"], 665),
+    "B05": (["RED_EDGE_1"], 705),
+    "B06": (["RED_EDGE_2"], 740),
+    "B07": (["RED_EDGE_3"], 783),
+    "B08": (["NIR", "NIR_BROAD"], 842),
+    "B8A": (["NIR_NARROW", "RED_EDGE_4"], 865),
+    "B09": (["WATER_VAPOR"], 945),
+    "B10": (["CIRRUS"], 1375),
+    "B11": (["SWIR_1"], 1610),
+    "B12": (["SWIR_2"], 2190),
+}
+
 DATA_BANDS = ["B02", "B03", "B04", "B8A", "B11", "B12"]
+
+DECODERS = ["unet", "upernet", "fpn", "linear"]
+
+DEFAULT_RECIPE = {
+    "decoder": "upernet",
+    "decoder_channels": None,      # decoder's own default
+    "optimizer": "adamw",          # "adamw" or "adam"
+    "lr": 1e-4,
+    "weight_decay": 0.05,
+    "scheduler": "cosine",         # "cosine" or "plateau"
+    "epochs": 50,
+    "batch_size": 8,
+    "precision": "16-mixed",
+    "freeze_encoder": False,
+}
+
+RECIPE_MODES = ["own", "standard"]
+
+NORM_SOURCES = {
+    "pretraining":  "model's published pretraining statistics (default)",
+    "train_region": "computed by the benchmark from the training region only",
+}
 
 BAND_STRATEGIES = {
     "subset":     "use only the bands both sides have; patch embedding sliced",
@@ -53,12 +120,19 @@ class Adapter:
     bands = None           # band names the model expects, in its order
     mean = None            # per band, same order and units as the model expects
     std = None
+    norm_source = "pretraining"  # one of NORM_SOURCES
     chip_size = None       # input height/width in pixels
     temporal = "per_date"  # one of TEMPORAL_MODES
     band_strategy = "zero_fill"  # one of BAND_STRATEGIES, used only on mismatch
 
     # -- outputs ------------------------------------------------------------
     out_channels = None    # channels of each returned feature level
+
+    # -- training recipe (optional, overrides DEFAULT_RECIPE) ---------------
+    recipe = {}
+
+    # -- environment --------------------------------------------------------
+    requires = []          # extra pip packages, e.g. ["terratorch>=1.2.5"]
 
     def build(self):
         """Create the encoder and load the pretrained weights.
@@ -72,16 +146,40 @@ class Adapter:
         [B, C_i, h_i, w_i] feature maps (see module docstring)."""
         raise NotImplementedError
 
+    def resolved_recipe(self, mode="own"):
+        """The settings a run actually uses."""
+        if mode not in RECIPE_MODES:
+            raise ValueError("mode must be one of {}".format(RECIPE_MODES))
+        r = dict(DEFAULT_RECIPE)
+        if mode == "own":
+            r.update(self.recipe)
+        return r
+
     # -- checked by `benchmark-gfm check` -----------------------------------
     def validate(self):
-        missing = [k for k in ("name", "source", "bands", "mean", "std",
-                               "chip_size", "out_channels")
+        required = ["name", "source", "bands", "chip_size", "out_channels"]
+        if self.norm_source == "pretraining":
+            required += ["mean", "std"]
+        missing = [k for k in required
                    if getattr(self, k) is None]
         if missing:
             raise ValueError("adapter {} is missing: {}".format(
                 self.name, ", ".join(missing)))
-        if not (len(self.bands) == len(self.mean) == len(self.std)):
+        unknown = [b for b in self.bands if b not in S2_BANDS]
+        if unknown:
+            raise ValueError("unknown band IDs {}; use Sentinel-2 IDs such as "
+                             "B02 or B8A (see S2_BANDS)".format(unknown))
+        if self.norm_source not in NORM_SOURCES:
+            raise ValueError("norm_source must be one of {}".format(list(NORM_SOURCES)))
+        if self.norm_source == "pretraining" and not (
+                len(self.bands) == len(self.mean) == len(self.std)):
             raise ValueError("bands, mean and std must have the same length")
+        bad = [k for k in self.recipe if k not in DEFAULT_RECIPE]
+        if bad:
+            raise ValueError("unknown recipe keys {}; allowed: {}".format(
+                bad, list(DEFAULT_RECIPE)))
+        if self.recipe.get("decoder", "upernet") not in DECODERS:
+            raise ValueError("decoder must be one of {}".format(DECODERS))
         if self.temporal not in TEMPORAL_MODES:
             raise ValueError("temporal must be one of {}".format(list(TEMPORAL_MODES)))
         if self.band_strategy not in BAND_STRATEGIES:

@@ -1,6 +1,11 @@
 """
-Adapter template. Copy to adapters/<yourmodel>.py and fill in every TODO
-from your model's own documentation (paper, model card, repo).
+Adapter template.
+
+    cp adapters/template.py adapters/<yourmodel>.py
+
+Rename the class and the ADAPTER line at the bottom, then fill in every TODO
+from your model's own documentation (paper, model card, repo). Band order
+and normalization values are often only in the model's source code.
 
 Then run:
     ./benchmark-gfm check --model <yourmodel>
@@ -13,14 +18,27 @@ class MyModel(Adapter):
     name = "mymodel"                     # TODO: short id
     source = "TODO"                      # TODO: HF repo, URL or registry name
 
-    bands = ["TODO"]                     # TODO: e.g. ["B02", "B03", "B04", ...]
-    mean = [0.0]                         # TODO: pretraining mean per band
-    std = [1.0]                          # TODO: pretraining std per band
+    bands = ["TODO"]                     # TODO: Sentinel-2 IDs, e.g. ["B02", "B03", "B8A"]
+                                         #       (not BLUE/NIR; see S2_BANDS in base.py)
+    mean = [0.0]                         # TODO: PRETRAINING mean per band, same order
+    std = [1.0]                          # TODO: PRETRAINING std per band, same order
+    norm_source = "pretraining"          # "train_region" only if none are published
     chip_size = 224                      # TODO: model input size
     temporal = "per_date"                # TODO: "native" or "per_date"
     band_strategy = "zero_fill"          # TODO: see BAND_STRATEGIES in base.py
 
     out_channels = [768, 768, 768, 768]  # TODO: channels per feature level
+
+    # Optional: your model's own training settings. Leave out any key to use
+    # the benchmark default (DEFAULT_RECIPE in base.py).
+    recipe = {
+        # "decoder": "unet",               # one of DECODERS in base.py
+        # "lr": 2e-5,
+        # "epochs": 100,
+        # "batch_size": 8,
+    }
+
+    requires = []                        # TODO: extra packages, e.g. ["terratorch>=1.2.5"]
 
     def build(self):
         # TODO: construct the encoder and load pretrained weights.
