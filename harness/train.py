@@ -116,9 +116,11 @@ def run_seg(adapter, state, mode, seed, out_dir, max_epochs=None, workers=8):
     regions = D.state_regions(state)
     for r in regions.values():
         D.fetch_region(r)
-    train_ds = D.SegChips(regions["train"], adapter, train=True)
-    val_ds = D.SegChips(regions["val"], adapter)
-    test_ds = D.SegChips(regions["test"], adapter)
+    stats = D.train_stats(regions["train"]) if adapter.norm_source == "train_region" else None
+    mapper = D.BandMapper(adapter, stats)
+    train_ds = D.SegChips(regions["train"], adapter, mapper, train=True)
+    val_ds = D.SegChips(regions["val"], adapter, mapper)
+    test_ds = D.SegChips(regions["test"], adapter, mapper)
     print("chips: train {} val {} test {}".format(len(train_ds), len(val_ds), len(test_ds)))
 
     bs = recipe["batch_size"]
@@ -179,7 +181,7 @@ def run_seg(adapter, state, mode, seed, out_dir, max_epochs=None, workers=8):
         "task": "seg", "model": adapter.name, "state": state, "regions": regions,
         "mode": mode, "seed": seed, "recipe": recipe,
         "bands": adapter.bands, "band_strategy": adapter.band_strategy,
-        "norm_source": adapter.norm_source, "mean": adapter.mean, "std": adapter.std,
+        "norm_source": adapter.norm_source, "mean": mapper.mean_list, "std": mapper.std_list,
         "chip_size": adapter.chip_size, "scoring": "canvas",
         "best_epoch": best_epoch, "best_val_mIoU": best,
         "test": test, "history": history,

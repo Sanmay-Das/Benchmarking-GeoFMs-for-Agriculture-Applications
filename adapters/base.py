@@ -36,11 +36,21 @@ Bands available in the benchmark data (Sentinel-2 L2A, 10 m):
 
 Normalization
 -------------
-mean and std are the model's published PRETRAINING statistics, one set used
-for every region. Never compute them from validation or test imagery. If a
-model publishes no statistics, set norm_source = "train_region"; the
-benchmark then computes them from the training region only, and the results
-record which was used.
+By default (norm_source = "train_region") the benchmark computes one mean and
+std per band from the state's TRAINING region and uses them for every region,
+as IBM (Prithvi, TerraMind) and PANGAEA do. Validation and test imagery are
+never used. mean and std can then be left as None.
+
+Set norm_source = "pretraining" to use the model's published pretraining
+statistics instead; mean and std are then required. The results record which
+was used.
+
+Band mismatch
+-------------
+Preferred order: "subset" if the model's own code supports it, else
+"mean_fill" (default; a missing band is 0 after normalization, as PANGAEA's
+BandPadding), else "reinit". "zero_fill" feeds raw 0, a large negative value
+after normalization, and needs pretraining statistics.
 
 Recipe
 ------
@@ -93,14 +103,14 @@ DEFAULT_RECIPE = {
 RECIPE_MODES = ["own", "standard"]
 
 NORM_SOURCES = {
-    "pretraining":  "model's published pretraining statistics (default)",
-    "train_region": "computed by the benchmark from the training region only",
+    "train_region": "computed by the benchmark from the training region only (default)",
+    "pretraining":  "model's published pretraining statistics",
 }
 
 BAND_STRATEGIES = {
     "subset":     "use only the bands both sides have; patch embedding sliced",
-    "zero_fill":  "missing bands are fed as zeros (after normalization)",
-    "mean_fill":  "missing bands are fed as the band's pretraining mean",
+    "mean_fill":  "missing bands are 0 after normalization (default)",
+    "zero_fill":  "missing bands are raw 0 before normalization",
     "reinit":     "patch embedding re-initialized for the data's bands",
 }
 
@@ -120,10 +130,10 @@ class Adapter:
     bands = None           # band names the model expects, in its order
     mean = None            # per band, same order and units as the model expects
     std = None
-    norm_source = "pretraining"  # one of NORM_SOURCES
+    norm_source = "train_region"  # one of NORM_SOURCES
     chip_size = None       # input height/width in pixels
     temporal = "per_date"  # one of TEMPORAL_MODES
-    band_strategy = "zero_fill"  # one of BAND_STRATEGIES, used only on mismatch
+    band_strategy = "mean_fill"  # one of BAND_STRATEGIES, used only on mismatch
 
     # -- outputs ------------------------------------------------------------
     out_channels = None    # channels of each returned feature level
@@ -185,3 +195,5 @@ class Adapter:
             raise ValueError("temporal must be one of {}".format(list(TEMPORAL_MODES)))
         if self.band_strategy not in BAND_STRATEGIES:
             raise ValueError("band_strategy must be one of {}".format(list(BAND_STRATEGIES)))
+        if self.band_strategy == "zero_fill" and self.norm_source != "pretraining":
+            raise ValueError("zero_fill needs norm_source = 'pretraining'")

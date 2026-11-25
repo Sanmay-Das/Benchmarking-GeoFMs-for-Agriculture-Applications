@@ -1,5 +1,6 @@
 """Segmentation chips: download, read, normalize, map bands."""
 
+import json
 import sys
 import tarfile
 from pathlib import Path
@@ -66,28 +67,61 @@ def state_regions(state):
     return {"train": r["train"], "val": r["val"], "test": r["test"]}
 
 
-class BandMapper:
-    """Maps the data's 6 bands onto the adapter's declared bands."""
+def train_stats(region):
+    """Per-band mean and std over a region's chips, pooled over dates. Cached."""
+    cache = P.SEG_CHIPS / SOURCE_CHIPS / "{}_stats.json".format(region)
+    if cache.exists():
+        return json.loads(cache.read_text())
+    n = len(DATA_BANDS)
+    s, s2, cnt = np.zeros(n), np.zeros(n), np.zeros(n)
+    d = region_dir(region)
+    for name in list_chips(region):
+        with rasterio.open(P.chip_image(d, name)) as src:
+            x = src.read().astype(np.float64).reshape(DATES, n, -1)
+        for b in range(n):
+            v = x[:, b][x[:, b] != NODATA]
+            s[b] += v.sum()
+            s2[b] += (v * v).sum()
+            cnt[b] += v.size
+    mean = s / cnt
+    stats = {"region": region, "bands": DATA_BANDS, "mean": mean.tolist(),
+             "std": np.sqrt(s2 / cnt - mean * mean).tolist()}
+    cache.write_text(json.dumps(stats, indent=2))
+    return stats
 
-    def __init__(self, adapter):
-        self.index, self.fill = [], []
-        mean = adapter.mean or [0.0] * len(adapter.bands)
+
+class BandMapper:
+    """Maps the data's 6 bands onto the adapter's bands and normalizes them."""
+
+    def __init__(self, adapter, stats=None):
+        self.index, self.fill, mean, std = [], [], [], []
         for i, b in enumerate(adapter.bands):
-            if b in DATA_BANDS:
+            have = b in DATA_BANDS
+            if adapter.norm_source == "pretraining":
+                m, sd = float(adapter.mean[i]), float(adapter.std[i])
+            elif have:
+                k = DATA_BANDS.index(b)
+                m, sd = stats["mean"][k], stats["std"][k]
+            else:
+                m, sd = 0.0, 1.0
+            mean.append(m)
+            std.append(sd)
+            if have:
                 self.index.append(DATA_BANDS.index(b))
                 self.fill.append(None)
+            elif adapter.band_strategy == "mean_fill":
+                self.index.append(None)
+                self.fill.append(m)
             elif adapter.band_strategy == "zero_fill":
                 self.index.append(None)
                 self.fill.append(0.0)
-            elif adapter.band_strategy == "mean_fill":
-                self.index.append(None)
-                self.fill.append(float(mean[i]))
             else:
                 raise SystemExit(
                     "band {} is not in the data ({}); with band_strategy '{}' "
                     "declare only available bands".format(b, DATA_BANDS, adapter.band_strategy))
-        self.mean = np.array(adapter.mean, dtype=np.float32).reshape(1, -1, 1, 1)
-        self.std = np.array(adapter.std, dtype=np.float32).reshape(1, -1, 1, 1)
+        self.mean_list, self.std_list = mean, std
+        self.mean = np.array(mean, dtype=np.float32).reshape(1, -1, 1, 1)
+        self.std = np.array(std, dtype=np.float32).reshape(1, -1, 1, 1)
 
     def __call__(self, x):
         """x: raw [T, 6, H, W]. No-data pixels become 0 after normalization."""
@@ -106,13 +140,13 @@ class BandMapper:
 
 
 class SegChips(Dataset):
-    def __init__(self, region, adapter, train=False):
+    def __init__(self, region, adapter, mapper, train=False):
         if adapter.chip_size != SOURCE_SIZE:
             raise SystemExit("chip_size {} not supported yet; the published chips are {}"
                              .format(adapter.chip_size, SOURCE_SIZE))
         self.dir = region_dir(region)
         self.names = list_chips(region)
-        self.bands = BandMapper(adapter)
+        self.bands = mapper
         self.train = train
 
     def __len__(self):

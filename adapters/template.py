@@ -20,12 +20,12 @@ class MyModel(Adapter):
 
     bands = ["TODO"]                     # TODO: Sentinel-2 IDs, e.g. ["B02", "B03", "B8A"]
                                          #       (not BLUE/NIR; see S2_BANDS in base.py)
-    mean = [0.0]                         # TODO: PRETRAINING mean per band, same order
-    std = [1.0]                          # TODO: PRETRAINING std per band, same order
-    norm_source = "pretraining"          # "train_region" only if none are published
+    norm_source = "train_region"         # or "pretraining" (then fill mean and std)
+    mean = None                          # pretraining mean per band, same order as bands
+    std = None                           # pretraining std per band, same order as bands
     chip_size = 224                      # TODO: model input size
     temporal = "per_date"                # TODO: "native" or "per_date"
-    band_strategy = "zero_fill"          # TODO: see BAND_STRATEGIES in base.py
+    band_strategy = "mean_fill"          # "subset" if your model supports it; see base.py
 
     out_channels = [768, 768, 768, 768]  # TODO: channels per feature level
 
