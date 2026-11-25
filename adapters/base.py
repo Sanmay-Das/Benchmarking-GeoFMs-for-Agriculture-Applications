@@ -127,6 +127,7 @@ class Adapter:
 
     # -- outputs ------------------------------------------------------------
     out_channels = None    # channels of each returned feature level
+    feature_layers = None  # optional: which encoder layers forward() returns
 
     # -- training recipe (optional, overrides DEFAULT_RECIPE) ---------------
     recipe = {}

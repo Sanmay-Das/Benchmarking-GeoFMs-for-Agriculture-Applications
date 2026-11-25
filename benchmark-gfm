@@ -8,6 +8,8 @@
 #     infer      run inference          --task {cd,seg} --model M --state S
 #     train      fine-tune a backbone   --task {cd,seg} --model M --state S
 #     manifests  rebuild chip manifests [model ...]
+#     check      test a plugin adapter   --model M
+#     run        benchmark a plugin model --model M --task seg --state S
 #     help       this text
 #
 # Add --sbatch before the command to submit it to SLURM with the resources
@@ -30,7 +32,7 @@ source "$HERE/configs/paths.sh"
 # shellcheck disable=SC1091
 source "$HERE/configs/env.sh"
 
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
 
 die() { echo "$*" >&2; exit 2; }
 
@@ -52,7 +54,7 @@ GFM_SBATCH_EXTRA="${GFM_SBATCH_EXTRA:-}"
 
 sbatch_resources() {
     case "$1" in
-        train)     echo "--partition=$GFM_PARTITION_GPU --gres=$GFM_GRES_TRAIN --cpus-per-task=16 --mem=128G --time=24:00:00 $GFM_SBATCH_EXTRA" ;;
+        train|run) echo "--partition=$GFM_PARTITION_GPU --gres=$GFM_GRES_TRAIN --cpus-per-task=16 --mem=128G --time=24:00:00 $GFM_SBATCH_EXTRA" ;;
         infer)     echo "--partition=$GFM_PARTITION_GPU --gres=$GFM_GRES_INFER --cpus-per-task=8 --mem=64G --time=08:00:00 $GFM_SBATCH_EXTRA" ;;
         manifests) echo "--partition=$GFM_PARTITION_CPU --cpus-per-task=4 --mem=32G --time=06:00:00 $GFM_SBATCH_EXTRA" ;;
         *)         echo "--partition=$GFM_PARTITION_CPU --cpus-per-task=4 --mem=16G --time=02:00:00 $GFM_SBATCH_EXTRA" ;;
@@ -282,6 +284,21 @@ cmd_manifests() {
     echo "Done."
 }
 
+# ----------------------------------------------------------- plugin models
+
+cmd_plugin() {
+    local sub="$1"; shift
+    local model="" a b
+    for ((a = 1; a <= $#; a++)); do
+        if [ "${!a}" = "--model" ]; then b=$((a + 1)); model="${!b}"; fi
+    done
+    [ -n "$model" ] || die "--model is required"
+    local py="${GFM_VENVS:-$GFM_ROOT/venvs}/$model/bin/python"
+    [ -x "$py" ] || die "no environment for $model: create venvs/$model and install its adapter's requires"
+    cd "$GFM_ROOT"
+    "$py" -m harness.cli "$sub" "$@"
+}
+
 # --------------------------------------------------------------- dispatch
 
 SBATCH=0
@@ -304,6 +321,8 @@ case "$COMMAND" in
     infer)     cmd_infer "$@" ;;
     train)     cmd_train "$@" ;;
     manifests) cmd_manifests "$@" ;;
+    check)     cmd_plugin check "$@" ;;
+    run)       msr_load_cuda; cmd_plugin run "$@" ;;
     help|-h|--help) usage ;;
     *) echo "unknown command: $COMMAND" >&2; echo ""; usage; exit 2 ;;
 esac
