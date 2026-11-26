@@ -3,6 +3,7 @@
 import json
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -29,14 +30,19 @@ def region_dir(region):
 
 
 def fetch_region(region):
+    """Download and unpack a region's chips. Returns seconds spent on each."""
     dest = region_dir(region)
     if dest.is_dir() and any(dest.glob("*.mask.tif")):
-        return dest
+        print("{}: already downloaded".format(region))
+        return {"cached": True, "download_seconds": 0.0, "extract_seconds": 0.0, "bytes": 0}
     from huggingface_hub import hf_hub_download
     remote = "segmentation/seg_{}_{}.tar".format(SOURCE_CHIPS, region)
-    print("downloading", remote)
+    print("downloading", remote, flush=True)
+    t0 = time.time()
     tar = hf_hub_download(REPO_ID, remote, repo_type="dataset",
                           local_dir=str(P.DATA_ROOT / "_downloads"))
+    t1 = time.time()
+    size = Path(tar).stat().st_size
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(tar) as tf:
         tops = {n.split("/")[0] for n in tf.getnames()}
@@ -44,7 +50,10 @@ def fetch_region(region):
             raise SystemExit("{} holds {}, expected {}".format(remote, sorted(tops), region))
         tf.extractall(dest.parent)
     Path(tar).unlink()
-    return dest
+    t2 = time.time()
+    print("{}: {:.1f} GB, download {:.0f} s, extract {:.0f} s".format(
+        region, size / 1e9, t1 - t0, t2 - t1), flush=True)
+    return {"cached": False, "download_seconds": t1 - t0, "extract_seconds": t2 - t1, "bytes": size}
 
 
 def list_chips(region):

@@ -113,9 +113,10 @@ def run_seg(adapter, state, mode, seed, out_dir, max_epochs=None, workers=8):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dtype = amp_dtype(recipe["precision"]) if device.type == "cuda" else None
 
+    t_start = time.time()
     regions = D.state_regions(state)
-    for r in regions.values():
-        D.fetch_region(r)
+    data_time = {r: D.fetch_region(r) for r in regions.values()}
+    t_stats = time.time()
     stats = D.train_stats(regions["train"]) if adapter.norm_source == "train_region" else None
     mapper = D.BandMapper(adapter, stats)
     train_ds = D.SegChips(regions["train"], adapter, mapper, train=True)
@@ -128,7 +129,10 @@ def run_seg(adapter, state, mode, seed, out_dir, max_epochs=None, workers=8):
                           drop_last=True, pin_memory=True)
     val_dl = DataLoader(val_ds, batch_size=bs, num_workers=workers)
 
+    stats_seconds = time.time() - t_stats
+    t_build = time.time()
     model = Segmenter(adapter, adapter.build(), recipe, NUM_CLASSES).to(device)
+    build_seconds = time.time() - t_build
     params = [p for p in model.parameters() if p.requires_grad]
     opt_cls = {"adamw": torch.optim.AdamW, "adam": torch.optim.Adam}[recipe["optimizer"]]
     opt = opt_cls(params, lr=recipe["lr"], weight_decay=recipe["weight_decay"])
@@ -187,7 +191,12 @@ def run_seg(adapter, state, mode, seed, out_dir, max_epochs=None, workers=8):
         "test": test, "history": history,
         "params_total": sum(p.numel() for p in model.parameters()),
         "params_trainable": sum(p.numel() for p in params),
+        "data": data_time,
+        "download_seconds": sum(v["download_seconds"] for v in data_time.values()),
+        "extract_seconds": sum(v["extract_seconds"] for v in data_time.values()),
+        "stats_seconds": stats_seconds, "build_seconds": build_seconds,
         "train_seconds": train_time, "infer_seconds": infer_time,
+        "total_seconds": time.time() - t_start,
         "gpu": gpu, "gpu_hours": train_time / 3600 if gpu else 0.0,
         "peak_memory_gb": torch.cuda.max_memory_allocated() / 1e9 if gpu else None,
         "host": platform.node(), "commit": git_commit(), "packages": package_versions(adapter),
@@ -195,5 +204,10 @@ def run_seg(adapter, state, mode, seed, out_dir, max_epochs=None, workers=8):
     path = out_dir / "results.json"
     path.write_text(json.dumps(result, indent=2))
     M.print_report(test, "{} {}".format(adapter.name, state))
+    print("\ntime (min): download {:.1f}  extract {:.1f}  stats {:.1f}  build {:.1f}  "
+          "train {:.1f}  test {:.1f}  total {:.1f}".format(
+              result["download_seconds"] / 60, result["extract_seconds"] / 60,
+              stats_seconds / 60, build_seconds / 60, train_time / 60, infer_time / 60,
+              result["total_seconds"] / 60))
     print("\nresults:", path)
     return result
