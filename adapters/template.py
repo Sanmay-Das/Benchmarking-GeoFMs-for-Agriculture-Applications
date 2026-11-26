@@ -38,6 +38,8 @@ class MyModel(Adapter):
         # "batch_size": 8,
     }
 
+    recipe_cd = None                     # optional: keys that differ for change detection
+
     requires = []                        # TODO: extra packages, e.g. ["terratorch>=1.2.5"]
 
     def build(self):

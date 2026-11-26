@@ -9,7 +9,7 @@
 #     train      fine-tune a backbone   --task {cd,seg} --model M --state S
 #     manifests  rebuild chip manifests [model ...]
 #     check      test a plugin adapter   --model M
-#     run        benchmark a plugin model --model M --task seg --state S
+#     run        benchmark a plugin model --model M --task {seg,cd} --state S
 #     help       this text
 #
 # Add --sbatch before the command to submit it to SLURM with the resources

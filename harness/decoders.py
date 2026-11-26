@@ -88,3 +88,32 @@ class Segmenter(nn.Module):
         feats = self.adapter.forward(self.encoder, x)
         y = self.head(self.decoder(feats))
         return F.interpolate(y, size=x.shape[-2:], mode="bilinear", align_corners=False)
+
+
+class ChangeDetector(nn.Module):
+    """Siamese: encode each year, subtract features (2023 - 2024), decode."""
+
+    def __init__(self, adapter, encoder, recipe, num_classes=2):
+        super().__init__()
+        self.adapter = adapter
+        self.encoder = encoder
+        s = adapter.chip_size
+        with torch.no_grad():
+            probe = adapter.forward(encoder, torch.zeros(1, 1, len(adapter.bands), s, s))
+        channels = [f.shape[1] for f in probe]
+        name = recipe["decoder"]
+        if name not in DECODERS:
+            raise SystemExit("decoder '{}' is not implemented yet; available: {}"
+                             .format(name, sorted(DECODERS)))
+        kw = {"channels": recipe["decoder_channels"]} if recipe["decoder_channels"] else {}
+        self.decoder = DECODERS[name](channels, **kw)
+        self.head = nn.Sequential(nn.Dropout2d(0.1), nn.Conv2d(self.decoder.out_channels, num_classes, 1))
+        if recipe["freeze_encoder"]:
+            for p in self.encoder.parameters():
+                p.requires_grad = False
+
+    def forward(self, x):
+        f1 = self.adapter.forward(self.encoder, x[:, :1])
+        f2 = self.adapter.forward(self.encoder, x[:, 1:])
+        y = self.head(self.decoder([a - b for a, b in zip(f1, f2)]))
+        return F.interpolate(y, size=x.shape[-2:], mode="bilinear", align_corners=False)

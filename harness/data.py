@@ -25,18 +25,25 @@ DATES = 3
 NODATA = -9999
 
 
-def region_dir(region):
-    return P.SEG_CHIPS / SOURCE_CHIPS / region
+TASKS = {
+    "seg": {"hub": "segmentation", "prefix": "seg", "root": P.SEG_CHIPS, "probe": "*.mask.tif"},
+    "cd": {"hub": "change_detection", "prefix": "cd", "root": P.CD_CHIPS, "probe": "labels/*_change.tif"},
+}
 
 
-def fetch_region(region):
+def region_dir(region, task="seg"):
+    return TASKS[task]["root"] / SOURCE_CHIPS / region
+
+
+def fetch_region(region, task="seg"):
     """Download and unpack a region's chips. Returns seconds spent on each."""
-    dest = region_dir(region)
-    if dest.is_dir() and any(dest.glob("*.mask.tif")):
+    t = TASKS[task]
+    dest = region_dir(region, task)
+    if dest.is_dir() and any(dest.glob(t["probe"])):
         print("{}: already downloaded".format(region))
         return {"cached": True, "download_seconds": 0.0, "extract_seconds": 0.0, "bytes": 0}
     from huggingface_hub import hf_hub_download
-    remote = "segmentation/seg_{}_{}.tar".format(SOURCE_CHIPS, region)
+    remote = "{}/{}_{}_{}.tar".format(t["hub"], t["prefix"], SOURCE_CHIPS, region)
     print("downloading", remote, flush=True)
     t0 = time.time()
     tar = hf_hub_download(REPO_ID, remote, repo_type="dataset",
@@ -76,17 +83,38 @@ def state_regions(state):
     return {"train": r["train"], "val": r["val"], "test": r["test"]}
 
 
-def train_stats(region):
+def list_cd_chips(region):
+    d = region_dir(region, "cd") / "labels"
+    names = sorted(f.name[:-len("_change.tif")] for f in d.glob("*_change.tif"))
+    if not names:
+        raise SystemExit("no chips in {}".format(d))
+    return names
+
+
+def read_cd(region, name):
+    d = region_dir(region, "cd") / "images"
+    xs = []
+    for t in ("t1", "t2"):
+        with rasterio.open(str(d / "{}_{}.tif".format(name, t))) as src:
+            xs.append(src.read().astype(np.float32))
+    return np.stack(xs)
+
+
+def train_stats(region, task="seg"):
     """Per-band mean and std over a region's chips, pooled over dates. Cached."""
-    cache = P.SEG_CHIPS / SOURCE_CHIPS / "{}_stats.json".format(region)
+    cache = TASKS[task]["root"] / SOURCE_CHIPS / "{}_stats.json".format(region)
     if cache.exists():
         return json.loads(cache.read_text())
     n = len(DATA_BANDS)
     s, s2, cnt = np.zeros(n), np.zeros(n), np.zeros(n)
-    d = region_dir(region)
-    for name in list_chips(region):
-        with rasterio.open(P.chip_image(d, name)) as src:
-            x = src.read().astype(np.float64).reshape(DATES, n, -1)
+    d = region_dir(region, task)
+    names = list_chips(region) if task == "seg" else list_cd_chips(region)
+    for name in names:
+        if task == "seg":
+            with rasterio.open(P.chip_image(d, name)) as src:
+                x = src.read().astype(np.float64).reshape(DATES, n, -1)
+        else:
+            x = read_cd(region, name).astype(np.float64).reshape(2, n, -1)
         for b in range(n):
             v = x[:, b][x[:, b] != NODATA]
             s[b] += v.sum()
@@ -148,6 +176,15 @@ class BandMapper:
         return out
 
 
+def augment(x, y):
+    if np.random.rand() < 0.5:
+        x, y = x[..., ::-1], y[:, ::-1]
+    if np.random.rand() < 0.5:
+        x, y = x[..., ::-1, :], y[::-1, :]
+    k90 = np.random.randint(4)
+    return np.rot90(x, k90, axes=(2, 3)), np.rot90(y, k90)
+
+
 class SegChips(Dataset):
     def __init__(self, region, adapter, mapper, train=False):
         if adapter.chip_size != SOURCE_SIZE:
@@ -173,10 +210,36 @@ class SegChips(Dataset):
             y = src.read(1).astype(np.int64) - 1
         y[(y < 0) | (y > 12)] = -1
         if self.train:
-            if np.random.rand() < 0.5:
-                x, y = x[..., ::-1], y[:, ::-1]
-            if np.random.rand() < 0.5:
-                x, y = x[..., ::-1, :], y[::-1, :]
-            k90 = np.random.randint(4)
-            x, y = np.rot90(x, k90, axes=(2, 3)), np.rot90(y, k90)
+            x, y = augment(x, y)
+        return torch.from_numpy(x.copy()), torch.from_numpy(y.copy())
+
+
+class CDChips(Dataset):
+    """x: [2, C, H, W] (2023, 2024); y: 0 unchanged, 1 changed, -1 no data."""
+
+    def __init__(self, region, adapter, mapper, train=False):
+        if adapter.chip_size != SOURCE_SIZE:
+            raise SystemExit("chip_size {} not supported yet; the published chips are {}"
+                             .format(adapter.chip_size, SOURCE_SIZE))
+        self.region = region
+        self.dir = region_dir(region, "cd")
+        self.names = list_cd_chips(region)
+        self.bands = mapper
+        self.train = train
+
+    def __len__(self):
+        return len(self.names)
+
+    def label(self, name):
+        with rasterio.open(str(self.dir / "labels" / (name + "_change.tif"))) as src:
+            y = src.read(1).astype(np.int64)
+        y[(y != 0) & (y != 1)] = -1
+        return y
+
+    def __getitem__(self, k):
+        name = self.names[k]
+        x = self.bands(read_cd(self.region, name))
+        y = self.label(name)
+        if self.train:
+            x, y = augment(x, y)
         return torch.from_numpy(x.copy()), torch.from_numpy(y.copy())

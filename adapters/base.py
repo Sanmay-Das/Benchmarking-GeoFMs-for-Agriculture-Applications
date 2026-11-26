@@ -55,7 +55,9 @@ after normalization, and needs pretraining statistics.
 Recipe
 ------
 recipe holds the model's own training settings (decoder, optimizer, lr,
-epochs, ...). Anything left out falls back to DEFAULT_RECIPE. A run in
+epochs, ...). recipe_cd, if given, overrides individual keys of recipe for
+change detection, e.g. {"lr": 1e-4}. Anything left out falls back to
+DEFAULT_RECIPE. A run in
 "own" mode uses the adapter's recipe; a run in "standard" mode ignores it so
 every model trains identically. The results record the full recipe used and
 the mode.
@@ -141,6 +143,7 @@ class Adapter:
 
     # -- training recipe (optional, overrides DEFAULT_RECIPE) ---------------
     recipe = {}
+    recipe_cd = None       # optional: keys that differ for change detection
 
     # -- environment --------------------------------------------------------
     requires = []          # extra pip packages, e.g. ["terratorch>=1.2.5"]
@@ -157,13 +160,15 @@ class Adapter:
         [B, C_i, h_i, w_i] feature maps (see module docstring)."""
         raise NotImplementedError
 
-    def resolved_recipe(self, mode="own"):
+    def resolved_recipe(self, mode="own", task="seg"):
         """The settings a run actually uses."""
         if mode not in RECIPE_MODES:
             raise ValueError("mode must be one of {}".format(RECIPE_MODES))
         r = dict(DEFAULT_RECIPE)
         if mode == "own":
             r.update(self.recipe)
+            if task == "cd" and self.recipe_cd:
+                r.update(self.recipe_cd)
         return r
 
     # -- checked by `benchmark-gfm check` -----------------------------------
@@ -185,12 +190,13 @@ class Adapter:
         if self.norm_source == "pretraining" and not (
                 len(self.bands) == len(self.mean) == len(self.std)):
             raise ValueError("bands, mean and std must have the same length")
-        bad = [k for k in self.recipe if k not in DEFAULT_RECIPE]
-        if bad:
-            raise ValueError("unknown recipe keys {}; allowed: {}".format(
-                bad, list(DEFAULT_RECIPE)))
-        if self.recipe.get("decoder", "upernet") not in DECODERS:
-            raise ValueError("decoder must be one of {}".format(DECODERS))
+        for rec in (self.recipe, self.recipe_cd or {}):
+            bad = [k for k in rec if k not in DEFAULT_RECIPE]
+            if bad:
+                raise ValueError("unknown recipe keys {}; allowed: {}".format(
+                    bad, list(DEFAULT_RECIPE)))
+            if rec.get("decoder", "upernet") not in DECODERS:
+                raise ValueError("decoder must be one of {}".format(DECODERS))
         if self.temporal not in TEMPORAL_MODES:
             raise ValueError("temporal must be one of {}".format(list(TEMPORAL_MODES)))
         if self.band_strategy not in BAND_STRATEGIES:

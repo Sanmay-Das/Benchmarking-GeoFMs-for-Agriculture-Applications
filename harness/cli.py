@@ -43,14 +43,15 @@ def check(args):
 
 
 def run(args):
-    if args.task != "seg":
-        raise SystemExit("only --task seg is available so far")
-    from harness.train import run_seg
     import paths as P
+    if args.task == "seg":
+        from harness.seg import run_seg as run_task
+    else:
+        from harness.cd import run_cd as run_task
     a = load_adapter(args.model)
     out = Path(args.out) if args.out else (
-        P.OUTPUT_ROOT / "harness" / "seg" / "{}_{}_{}_seed{}".format(a.name, args.state, args.mode, args.seed))
-    run_seg(a, args.state, args.mode, args.seed, out, max_epochs=args.max_epochs, workers=args.workers)
+        P.OUTPUT_ROOT / "harness" / args.task / "{}_{}_{}_seed{}".format(a.name, args.state, args.mode, args.seed))
+    run_task(a, args.state, args.mode, args.seed, out, max_epochs=args.max_epochs, workers=args.workers)
 
 
 def main():
